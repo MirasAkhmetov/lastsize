@@ -48,6 +48,18 @@ export default async function OverviewPage({
         </nav>
       </div>
 
+      {(stores?.counts.PENDING_VERIFICATION ?? 0) > 0 && (
+        <Link
+          href="/sellers?status=PENDING_VERIFICATION"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-warn bg-warn-soft px-4 py-3 text-warn hover:opacity-90"
+        >
+          <span className="font-semibold">
+            Магазины ждут проверки: {stores!.counts.PENDING_VERIFICATION}
+          </span>
+          <span className="text-[13px]">Позвонить владельцу и подтвердить →</span>
+        </Link>
+      )}
+
       {stats && (
         <>
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">

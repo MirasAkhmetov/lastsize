@@ -3,6 +3,10 @@ packages:
   - packages/*
   - e2e
 
+# Supply-chain protection: only install versions published at least two weeks ago, so a
+# hijacked release is usually caught and pulled before it can reach this project.
+minimumReleaseAge: 20160
+
 # Dependencies allowed to run install scripts (everything else is blocked by default).
 allowBuilds:
   '@swc/core': true
@@ -11,3 +15,12 @@ allowBuilds:
   '@parcel/watcher': false
   # Optional native speed-up for msgpackr (used by BullMQ); the pure JS version is enough.
   msgpackr-extract: false
+
+# Security fixes in transitive dependencies (pnpm audit); drop once the parents require them.
+overrides:
+  fast-uri@3: ^3.1.9
+  fast-uri@4: 4.2.3
+  fastify@5: 5.12.8
+  find-my-way@9: 9.10.0
+  minimatch@11: ^11.0.8
+  uuid@<11.1.1: ^11.1.1

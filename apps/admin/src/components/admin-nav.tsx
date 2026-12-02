@@ -16,7 +16,8 @@ const ITEMS = [
   { label: 'Аудит', href: '/audit', ready: false },
 ] as const;
 
-export function AdminNav() {
+/** `counts` puts a badge next to a section, e.g. stores waiting for verification. */
+export function AdminNav({ counts = {} }: { counts?: Partial<Record<string, number>> }) {
   const pathname = usePathname();
   return (
     <nav aria-label="Разделы админки" className="flex gap-1 overflow-x-auto md:grid md:gap-0.5">
@@ -34,6 +35,11 @@ export function AdminNav() {
             className={cn(classes, 'hover:text-ink')}
           >
             {item.label}
+            {(counts[item.href] ?? 0) > 0 && (
+              <span className="rounded-full bg-warn px-1.5 text-[11px] font-semibold text-paper tabular-nums">
+                {counts[item.href]}
+              </span>
+            )}
           </Link>
         ) : (
           <span

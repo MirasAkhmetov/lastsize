@@ -4,13 +4,16 @@ import { redirect } from 'next/navigation';
 import type { ReactNode } from 'react';
 import { AdminNav } from '@/components/admin-nav';
 import { LogoutButton } from '@/components/logout-button';
-import { getMe, staffGate } from '@/server/api';
+import { getMe, getStores, staffGate } from '@/server/api';
 
 /** The panel requires a staff account that passed the TOTP check. The API enforces the same rules. */
 export default async function PanelLayout({ children }: { children: ReactNode }) {
   const me = await getMe();
   const gate = staffGate(me);
   if (gate) redirect(gate);
+  const pending = me!.permissions.includes('seller:verify')
+    ? ((await getStores('PENDING_VERIFICATION', 1, 0))?.counts.PENDING_VERIFICATION ?? 0)
+    : 0;
 
   return (
     <div className="min-h-dvh md:grid md:grid-cols-[220px_1fr]">
@@ -24,7 +27,7 @@ export default async function PanelLayout({ children }: { children: ReactNode })
           </div>
         </div>
         <div className="px-2 pb-2 md:px-3">
-          <AdminNav />
+          <AdminNav counts={{ '/sellers': pending }} />
         </div>
         <div className="hidden gap-1 px-5 py-4 text-[13px] text-muted md:grid">
           <span className="truncate text-ink">{me!.user.name}</span>

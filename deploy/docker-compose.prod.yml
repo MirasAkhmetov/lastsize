@@ -12,7 +12,7 @@ x-app-env: &app-env
 
 services:
   caddy:
-    image: caddy:2-alpine
+    image: caddy:2.11.8-alpine
     restart: unless-stopped
     ports:
       - '127.0.0.1:${LOCAL_HTTP_PORT:-8080}:80'
@@ -37,7 +37,7 @@ services:
   # Skip it (COMPOSE_PROFILES without "tunnel") if a cloudflared on the host already serves
   # this server: point its hostnames at http://localhost:8080 instead.
   cloudflared:
-    image: cloudflare/cloudflared:2026.9.3
+    image: cloudflare/cloudflared:2026.11.0
     profiles: ['tunnel']
     restart: unless-stopped
     command: ['tunnel', '--no-autoupdate', 'run']
@@ -160,7 +160,7 @@ services:
       retries: 10
 
   storage:
-    image: chrislusf/seaweedfs:latest
+    image: chrislusf/seaweedfs:4.54
     restart: unless-stopped
     command: ['server', '-dir=/data', '-s3', '-s3.port=9000', '-ip.bind=0.0.0.0']
     environment:
