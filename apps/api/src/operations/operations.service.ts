@@ -24,6 +24,7 @@ import type { FastifyRequest } from 'fastify';
 import { AuditService } from '../audit/audit.service';
 import { DATABASE } from '../infrastructure/infrastructure.module';
 import { NotificationsService } from '../notifications/notifications.service';
+import { PaymentsService } from '../payments/payments.service';
 import { OrdersService } from '../orders/orders.service';
 import { applySellerOrderTransition } from '../orders/seller-order-transitions';
 import { SyncScheduler } from '../sync/sync-queue';
@@ -45,6 +46,7 @@ export class OperationsService {
     private readonly notifications: NotificationsService,
     private readonly syncScheduler: SyncScheduler,
     private readonly audit: AuditService,
+    private readonly payments: PaymentsService,
   ) {}
 
   async orders(
@@ -107,13 +109,17 @@ export class OperationsService {
         status: sellerOrders.status,
         fulfillment: sellerOrders.fulfillment,
         phone: orders.contactPhone,
+        orderId: sellerOrders.orderId,
       })
       .from(sellerOrders)
       .innerJoin(stores, eq(stores.id, sellerOrders.storeId))
       .innerJoin(orders, eq(orders.id, sellerOrders.orderId))
       .where(eq(sellerOrders.id, sellerOrderId));
     if (!row) throw new NotFoundException('Заказ не найден');
-    const detail = await this.ordersService.sellerDetail(row.storeId, sellerOrderId);
+    const detail = await this.ordersService.sellerDetail(row.storeId, sellerOrderId, {
+      includeUnpaid: true,
+    });
+    const money = await this.payments.forOrder(row.orderId, sellerOrderId);
     const [blocked] = await this.db
       .select({ phone: blockedPhones.phone })
       .from(blockedPhones)
@@ -131,6 +137,7 @@ export class OperationsService {
       phoneBlocked: Boolean(blocked),
       phoneProblems: Number(problems?.total ?? 0),
       canCancel: transitionSellerOrder('cancel', row, 'ADMIN') !== null,
+      ...money,
     };
   }
 

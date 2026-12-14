@@ -33,6 +33,29 @@ export const adminOrderDetailSchema = sellerOrderDetailSchema.extend({
   /** Orders of this phone the stores could not complete because of the buyer (90 days). */
   phoneProblems: z.number().int(),
   canCancel: z.boolean(),
+  /** Online payments of the whole order (goods and couriers) and refunds of this part. */
+  payments: z.array(
+    z.object({
+      id: z.uuid(),
+      purpose: z.enum(['GOODS', 'DELIVERY']),
+      amount: z.number().int(),
+      refundedAmount: z.number().int(),
+      status: z.enum(['PENDING', 'PAID', 'FAILED', 'EXPIRED']),
+      createdAt: z.iso.datetime({ offset: true }),
+      paidAt: z.iso.datetime({ offset: true }).nullable(),
+    }),
+  ),
+  refunds: z.array(
+    z.object({
+      id: z.uuid(),
+      amount: z.number().int(),
+      status: z.enum(['PENDING', 'SUCCEEDED', 'FAILED']),
+      reason: z.string(),
+      attempts: z.number().int(),
+      lastError: z.string().nullable(),
+      createdAt: z.iso.datetime({ offset: true }),
+    }),
+  ),
 });
 export type AdminOrderDetail = z.infer<typeof adminOrderDetailSchema>;
 

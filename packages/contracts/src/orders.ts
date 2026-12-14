@@ -40,12 +40,18 @@ export const cartStoreSchema = z.object({
 });
 export type CartStore = z.infer<typeof cartStoreSchema>;
 
+/** DIRECT: paid to the store; ONLINE: paid by card on LastSize, then paid out to the store. */
+export const PAYMENT_MODES = ['DIRECT', 'ONLINE'] as const;
+export const paymentModeSchema = z.enum(PAYMENT_MODES);
+
 export const cartSchema = z.object({
   stores: z.array(cartStoreSchema),
   itemCount: z.number().int(),
   itemsTotal: z.number().int(),
   /** Something must be fixed before checkout (sold out, removed). */
   hasProblems: z.boolean(),
+  /** How this order will be paid, so checkout can say so. */
+  paymentMode: paymentModeSchema,
 });
 export type Cart = z.infer<typeof cartSchema>;
 
@@ -96,12 +102,15 @@ export const orderCreatedSchema = z.object({
   number: z.number().int(),
   /** Shown once: the order link that opens the order on any device (null on a repeated submit). */
   accessToken: z.string().nullable(),
+  /** Online payment: the bank's payment page to send the buyer to. Null when paid at the store. */
+  paymentUrl: z.string().nullable(),
 });
 export type OrderCreated = z.infer<typeof orderCreatedSchema>;
 
 // ───────────────────────── orders ─────────────────────────
 
 export const SELLER_ORDER_STATUSES = [
+  'AWAITING_PAYMENT',
   'NEW',
   'CONFIRMED',
   'READY_FOR_PICKUP',
@@ -113,6 +122,7 @@ export const SELLER_ORDER_STATUSES = [
 export const sellerOrderStatusSchema = z.enum(SELLER_ORDER_STATUSES);
 export type SellerOrderStatus = z.infer<typeof sellerOrderStatusSchema>;
 export const orderOverallStatusSchema = z.enum([
+  'AWAITING_PAYMENT',
   'AWAITING_CONFIRMATION',
   'IN_PROGRESS',
   'COMPLETED',
@@ -120,10 +130,27 @@ export const orderOverallStatusSchema = z.enum([
   'CANCELLED',
 ]);
 
-export const PAYMENT_STATUSES = ['UNPAID', 'PAID_TO_SELLER'] as const;
+export const PAYMENT_STATUSES = ['UNPAID', 'PAID_TO_SELLER', 'PAID_ONLINE'] as const;
 export const paymentStatusSchema = z.enum(PAYMENT_STATUSES);
-export const REFUND_METHODS = ['CASH', 'KASPI', 'CARD'] as const;
+/** DIRECT: the buyer pays the store. ONLINE: the buyer paid the platform by card at checkout. */
+/** How a store gave money back for a return. ONLINE: the platform refunded the card. */
+export const REFUND_METHODS = ['CASH', 'KASPI', 'CARD', 'ONLINE'] as const;
 export const refundMethodSchema = z.enum(REFUND_METHODS);
+/** What a store can choose for orders the buyer paid at the store. */
+export const STORE_REFUND_METHODS = ['CASH', 'KASPI', 'CARD'] as const;
+
+/** Money the platform sends back to the buyer's card. */
+/** A refund to the buyer's card, as the buyer sees it (a stuck one is still in progress). */
+export const refundRecordSchema = z.object({
+  amount: z.number().int(),
+  status: z.enum(['PENDING', 'SUCCEEDED']),
+  reason: z.string(),
+  at: z.iso.datetime({ offset: true }),
+});
+
+/** Where to send the buyer to pay (the bank's page). */
+export const paymentRedirectSchema = z.object({ redirectUrl: z.string() });
+export type PaymentRedirect = z.infer<typeof paymentRedirectSchema>;
 
 export const returnRecordSchema = z.object({
   title: z.string(),
@@ -161,6 +188,10 @@ export const orderPartSchema = z.object({
   courierFee: z.number().int().nullable(),
   courierTrackingUrl: z.string().nullable(),
   paymentStatus: paymentStatusSchema,
+  /** Online orders: the store entered the courier price and the buyer has to pay it. */
+  deliveryPaymentDue: z.boolean(),
+  /** Online orders: refunds of this part to the buyer's card. */
+  refunds: z.array(refundRecordSchema),
   itemsTotal: z.number().int(),
   cancelReason: z.string().nullable(),
   /** Until when a ready pickup order waits at the store. */
@@ -187,6 +218,9 @@ export const orderDetailSchema = z.object({
   contactPhone: z.string(),
   status: orderOverallStatusSchema,
   itemsTotal: z.number().int(),
+  paymentMode: paymentModeSchema,
+  /** Online orders waiting for payment: until when the sizes stay reserved. */
+  payBy: z.iso.datetime({ offset: true }).nullable(),
   parts: z.array(orderPartSchema),
 });
 export type OrderDetail = z.infer<typeof orderDetailSchema>;
@@ -236,6 +270,7 @@ export const STORE_ACTIONS = [
   'confirm',
   'readyForPickup',
   'markPaid',
+  'billDelivery',
   'requestCourier',
   'handToCourier',
   'complete',
@@ -257,6 +292,11 @@ export const sellerOrderDetailSchema = sellerOrderListItemSchema.extend({
   courierFee: z.number().int().nullable(),
   courierTrackingUrl: z.string().nullable(),
   paymentStatus: paymentStatusSchema,
+  paymentMode: paymentModeSchema,
+  /** Online orders: the buyer has paid the courier price. */
+  deliveryPaid: z.boolean(),
+  /** Online orders: the platform's commission on these goods. */
+  platformFee: z.number().int(),
   cancelReason: z.string().nullable(),
   pickupBy: z.iso.datetime({ offset: true }).nullable(),
   returnBy: z.iso.datetime({ offset: true }).nullable(),
@@ -309,10 +349,15 @@ export const storeActionRequestSchema = z.discriminatedUnion('action', [
   z.strictObject({ action: z.literal('confirm') }),
   z.strictObject({ action: z.literal('readyForPickup') }),
   z.strictObject({ action: z.literal('markPaid') }),
+  /** Online orders: the courier's price, which the buyer then pays on the order page. */
+  z.strictObject({ action: z.literal('billDelivery'), courierFee: tiyn }),
   z.strictObject({
     action: z.literal('requestCourier'),
-    /** What the courier costs; the buyer pays it, the store has already billed it. */
-    courierFee: tiyn,
+    /**
+     * Orders paid at the store: what the courier costs (the store has already billed it).
+     * Online orders entered it with billDelivery, so it is left out.
+     */
+    courierFee: tiyn.optional(),
     trackingUrl: z
       .url({ protocol: /^https$/, error: 'url.invalid' })
       .max(500, 'url.invalid')
@@ -343,12 +388,12 @@ export const returnRequestSchema = z
       .min(1, 'return.noItems')
       .max(50),
     decision: z.enum(['accept', 'reject']),
-    refundMethod: refundMethodSchema.optional(),
+    /**
+     * How the store gave the money back; needed for orders paid at the store. Orders paid
+     * online are always refunded to the card by the platform.
+     */
+    refundMethod: z.enum(STORE_REFUND_METHODS).optional(),
     reason: z.string().trim().max(300, 'return.reasonTooLong').optional(),
-  })
-  .refine((body) => body.decision !== 'accept' || body.refundMethod !== undefined, {
-    message: 'return.refundMethodRequired',
-    path: ['refundMethod'],
   })
   .refine((body) => body.decision !== 'reject' || (body.reason?.length ?? 0) >= 3, {
     message: 'return.reasonRequired',

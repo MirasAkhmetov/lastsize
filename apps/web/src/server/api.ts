@@ -45,6 +45,8 @@ import {
   type SellerOrderStatus,
   type StoreAnalytics,
   storeAnalyticsSchema,
+  type StoreFinance,
+  storeFinanceSchema,
 } from '@lastsize/contracts';
 import { cookies } from 'next/headers';
 import { z } from 'zod';
@@ -244,4 +246,9 @@ export function getStoreAnalytics(storeId: string, days = 30): Promise<StoreAnal
   return apiGet(`${storePath(storeId)}/analytics?days=${days}`, storeAnalyticsSchema, {
     withSession: true,
   });
+}
+
+/** Money from online sales and payouts; owners only (the API refuses managers). */
+export function getStoreFinance(storeId: string): Promise<StoreFinance | null> {
+  return apiGet(`${storePath(storeId)}/finance`, storeFinanceSchema, { withSession: true });
 }

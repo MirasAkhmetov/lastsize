@@ -8,13 +8,18 @@ import type { Logger } from '@lastsize/logger';
 import { type Job, Queue, UnrecoverableError, Worker } from 'bullmq';
 import { API_ENV, type ApiEnv } from '../config/api-env';
 import { APP_LOGGER } from '../logging';
+import { PaymentsService } from '../payments/payments.service';
 import { bullOptions } from '../sync/sync-queue';
 import { OrdersService } from './orders.service';
 
 export const MAINTENANCE_QUEUE = 'maintenance';
 const EXPIRE_EVERY_MS = 5 * 60 * 1000;
+const PAYMENTS_EVERY_MS = 60 * 1000;
 
-/** Periodic order housekeeping: cancels orders stores did not confirm in time. */
+/**
+ * Periodic order housekeeping: cancels orders not paid or not confirmed in time, asks the
+ * bank about payments it did not report, and sends refunds.
+ */
 @Injectable()
 export class MaintenanceWorker implements OnApplicationBootstrap, OnApplicationShutdown {
   private queue: Queue | null = null;
@@ -24,6 +29,7 @@ export class MaintenanceWorker implements OnApplicationBootstrap, OnApplicationS
     @Inject(API_ENV) private readonly env: ApiEnv,
     @Inject(APP_LOGGER) private readonly logger: Logger,
     private readonly orders: OrdersService,
+    private readonly payments: PaymentsService,
   ) {}
 
   async onApplicationBootstrap(): Promise<void> {
@@ -33,6 +39,13 @@ export class MaintenanceWorker implements OnApplicationBootstrap, OnApplicationS
       { every: EXPIRE_EVERY_MS },
       { name: 'expire-orders', data: {}, opts: { removeOnComplete: 10, removeOnFail: 50 } },
     );
+    if (this.payments.enabled)
+      await this.queue.upsertJobScheduler(
+        'payments',
+        { every: PAYMENTS_EVERY_MS },
+        { name: 'payments', data: {}, opts: { removeOnComplete: 10, removeOnFail: 50 } },
+      );
+    else await this.queue.removeJobScheduler('payments');
     this.worker = new Worker(MAINTENANCE_QUEUE, (job) => this.process(job), {
       ...bullOptions(this.env),
       concurrency: 1,
@@ -51,7 +64,15 @@ export class MaintenanceWorker implements OnApplicationBootstrap, OnApplicationS
   }
 
   async process(job: Job): Promise<unknown> {
+    if (job.name === 'payments') {
+      const synced = await this.payments.reconcile();
+      const refunded = await this.payments.processRefunds();
+      if (synced || refunded) this.logger.info({ synced, refunded }, 'payments reconciled');
+      return { synced, refunded };
+    }
     if (job.name !== 'expire-orders') throw new UnrecoverableError(`unknown job ${job.name}`);
+    // A payment the bank finished but did not report yet must count before unpaid orders go.
+    await this.payments.reconcile();
     const reminded = await this.orders.remindUnconfirmed();
     const cancelled = await this.orders.expireOverdue();
     if (reminded) this.logger.info({ reminded }, 'stores reminded about new orders');

@@ -21,6 +21,7 @@ import { auditActorType } from './security.js';
 import { stores } from './stores.js';
 
 export const sellerOrderStatus = pgEnum('seller_order_status', [
+  'AWAITING_PAYMENT',
   'NEW',
   'CONFIRMED',
   'READY_FOR_PICKUP',
@@ -30,7 +31,9 @@ export const sellerOrderStatus = pgEnum('seller_order_status', [
   'CANCELLED',
 ]);
 export const fulfillmentType = pgEnum('fulfillment_type', ['PICKUP', 'DELIVERY']);
-export const paymentStatus = pgEnum('payment_status', ['UNPAID', 'PAID_TO_SELLER']);
+export const paymentStatus = pgEnum('payment_status', ['UNPAID', 'PAID_TO_SELLER', 'PAID_ONLINE']);
+/** Who takes the buyer's money: the store itself, or the platform online (see @lastsize/domain). */
+export const paymentMode = pgEnum('payment_mode', ['DIRECT', 'ONLINE']);
 
 /** Order numbers people say on the phone: short, sequential, not guessable as access keys. */
 export const orderNumberSeq = pgSequence('order_number_seq', { startWith: 10001 });
@@ -82,6 +85,7 @@ export const orders = pgTable(
     /** Client-generated key: a repeated submit returns the same order instead of a new one. */
     idempotencyKey: text('idempotency_key').notNull(),
     itemsTotal: bigint('items_total', { mode: 'number' }).notNull(),
+    paymentMode: paymentMode('payment_mode').notNull().default('DIRECT'),
     createdAt: createdAt(),
   },
   (t) => [
@@ -115,12 +119,15 @@ export const sellerOrders = pgTable(
     /** Tracking link of the courier service (Yandex Go / inDrive), if the store has one. */
     courierTrackingUrl: text('courier_tracking_url'),
     itemsTotal: bigint('items_total', { mode: 'number' }).notNull(),
+    /** The platform's commission on these goods (online orders), fixed at checkout. */
     platformFee: bigint('platform_fee', { mode: 'number' }).notNull().default(0),
+    /** Online orders: when the buyer paid the courier price the store entered. */
+    deliveryPaidAt: timestamp('delivery_paid_at', { withTimezone: true }),
     /** Code, e.g. "customer.changedMind" or "system.notConfirmed". */
     cancelReason: text('cancel_reason'),
     /**
-     * Deadline of the current step: a NEW order not confirmed, or a READY_FOR_PICKUP order not
-     * collected, by then is cancelled and its stock released.
+     * Deadline of the current step: an order not paid, a NEW order not confirmed, or a
+     * READY_FOR_PICKUP order not collected by then is cancelled and its stock released.
      */
     expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
     /** When the buyer got the goods; returns are accepted for 14 days from here. */
@@ -131,9 +138,7 @@ export const sellerOrders = pgTable(
   (t) => [
     uniqueIndex('seller_orders_order_store_key').on(t.orderId, t.storeId),
     index('seller_orders_store_idx').on(t.storeId, t.status, t.createdAt),
-    index('seller_orders_expiry_idx')
-      .on(t.expiresAt)
-      .where(sql`${t.status} IN ('NEW', 'READY_FOR_PICKUP')`),
+    index('seller_orders_expires_at_idx').on(t.expiresAt),
     check(
       'seller_orders_delivery_address',
       sql`${t.fulfillment} = 'PICKUP' OR ${t.deliveryAddress} IS NOT NULL`,
@@ -192,7 +197,8 @@ export const sellerOrderStatusHistory = pgTable(
 );
 
 export const returnStatus = pgEnum('return_status', ['ACCEPTED', 'REJECTED']);
-export const refundMethod = pgEnum('refund_method', ['CASH', 'KASPI', 'CARD']);
+/** ONLINE: the platform returned the money to the card the buyer paid with. */
+export const refundMethod = pgEnum('refund_method', ['CASH', 'KASPI', 'CARD', 'ONLINE']);
 
 /**
  * The store's decision on goods a buyer brought back within 14 days. Append-only: a decision is

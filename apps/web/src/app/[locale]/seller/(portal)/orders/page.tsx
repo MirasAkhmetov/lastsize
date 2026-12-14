@@ -24,9 +24,10 @@ export default async function SellerOrdersPage({
     typeof rawQuery === 'string' && /^[\d +()-]{3,20}$/.test(rawQuery.trim())
       ? rawQuery.trim()
       : undefined;
-  const status = SELLER_ORDER_STATUSES.includes(raw as SellerOrderStatus)
-    ? (raw as SellerOrderStatus)
-    : undefined;
+  const status =
+    raw !== 'AWAITING_PAYMENT' && SELLER_ORDER_STATUSES.includes(raw as SellerOrderStatus)
+      ? (raw as SellerOrderStatus)
+      : undefined;
   const list = await getStoreOrders(store.id, status, query);
   const time = (iso: string) =>
     format.dateTime(new Date(iso), {
@@ -68,7 +69,7 @@ export default async function SellerOrdersPage({
         >
           {t('all')}
         </Link>
-        {SELLER_ORDER_STATUSES.map((value) => (
+        {SELLER_ORDER_STATUSES.filter((value) => value !== 'AWAITING_PAYMENT').map((value) => (
           <Link
             key={value}
             href={`/seller/orders?status=${value}`}

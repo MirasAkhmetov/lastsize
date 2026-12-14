@@ -9,6 +9,7 @@ const ITEMS = [
   { label: 'Продавцы', href: '/sellers', ready: true },
   { label: 'Лента товаров', href: '/products', ready: true },
   { label: 'Заказы', href: '/orders', ready: true },
+  { label: 'Выплаты', href: '/payouts', ready: true },
   { label: 'Номера', href: '/phones', ready: true },
   { label: 'Синхронизации', href: '/integrations', ready: true },
   { label: 'Пользователи', href: '/users', ready: true },

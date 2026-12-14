@@ -22,13 +22,18 @@ export default async function CheckoutSuccessPage({
   const token = typeof raw === 'string' ? raw : undefined;
   const order = await getOrder(number, token);
   if (!order) notFound();
+  const awaitingPayment = order.status === 'AWAITING_PAYMENT';
   return (
     <div className="grid gap-5 py-6">
       <section className="grid gap-2 rounded-2xl bg-ink p-5 text-paper">
         <h1 className="font-display text-2xl font-bold">
-          {t('successTitle', { number: order.number })}
+          {awaitingPayment
+            ? t('successPayTitle', { number: order.number })
+            : t('successTitle', { number: order.number })}
         </h1>
-        <p className="text-[14px] opacity-85">{t('successText')}</p>
+        <p className="text-[14px] opacity-85">
+          {awaitingPayment ? t('successPayText') : t('successText')}
+        </p>
       </section>
       {token && <OrderLink number={order.number} token={token} />}
       <OrderView initial={order} token={token} />

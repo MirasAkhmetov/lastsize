@@ -120,3 +120,53 @@ describe('returns window', () => {
     expect(canAcceptReturn(null)).toBe(false);
   });
 });
+
+describe('online payment', () => {
+  it('shows an order to the store only after it is paid', () => {
+    expect(transitionSellerOrder('paid', pickup('AWAITING_PAYMENT'), 'SYSTEM')).toEqual({
+      to: 'NEW',
+      stock: null,
+    });
+    expect(transitionSellerOrder('paid', pickup('AWAITING_PAYMENT'), 'STORE')).toBeNull();
+    expect(transitionSellerOrder('paid', pickup('NEW'), 'SYSTEM')).toBeNull();
+    expect(transitionSellerOrder('confirm', pickup('AWAITING_PAYMENT'), 'STORE')).toBeNull();
+  });
+
+  it('lets only the payment timeout cancel an unpaid order, releasing its sizes', () => {
+    expect(transitionSellerOrder('cancel', pickup('AWAITING_PAYMENT'), 'SYSTEM')).toEqual({
+      to: 'CANCELLED',
+      stock: 'release',
+    });
+    for (const actor of ['CUSTOMER', 'STORE', 'ADMIN'] as const)
+      expect(transitionSellerOrder('cancel', pickup('AWAITING_PAYMENT'), actor)).toBeNull();
+  });
+
+  it('reports an order waiting for payment as a whole', () => {
+    expect(overallOrderStatus(['AWAITING_PAYMENT', 'AWAITING_PAYMENT'])).toBe('AWAITING_PAYMENT');
+  });
+
+  it('asks for the courier price, then waits for the buyer to pay it', () => {
+    const base = {
+      status: 'CONFIRMED' as const,
+      fulfillment: 'DELIVERY' as const,
+      paymentStatus: 'PAID_ONLINE' as const,
+      paymentMode: 'ONLINE' as const,
+    };
+    expect(storeActions({ ...base, courierFee: null })).toEqual(['cancel', 'billDelivery']);
+    expect(storeActions({ ...base, courierFee: 150000, deliveryPaid: false })).toEqual(['cancel']);
+    expect(storeActions({ ...base, courierFee: 150000, deliveryPaid: true })).toEqual([
+      'requestCourier',
+      'cancel',
+    ]);
+  });
+
+  it('never offers "mark paid" for orders paid online', () => {
+    const actions = storeActions({
+      status: 'READY_FOR_PICKUP',
+      fulfillment: 'PICKUP',
+      paymentStatus: 'PAID_ONLINE',
+      paymentMode: 'ONLINE',
+    });
+    expect(actions).toEqual(['complete', 'cancel']);
+  });
+});

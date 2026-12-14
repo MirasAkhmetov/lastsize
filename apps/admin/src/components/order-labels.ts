@@ -1,6 +1,7 @@
 import type { PillTone } from '@lastsize/ui';
 
 export const ORDER_STATUS: Record<string, { label: string; tone: PillTone }> = {
+  AWAITING_PAYMENT: { label: 'Ждёт оплаты', tone: 'muted' },
   NEW: { label: 'Ждёт подтверждения', tone: 'warn' },
   CONFIRMED: { label: 'Подтверждён', tone: 'info' },
   READY_FOR_PICKUP: { label: 'Готов к выдаче', tone: 'info' },
@@ -19,6 +20,26 @@ export const CANCEL_REASON: Record<string, string> = {
   'store.customerRefused': 'Магазин: покупатель отказался',
   'store.other': 'Магазин: другая причина',
   'admin.cancelled': 'Отменила поддержка',
+  'payment.expired': 'Не оплатили за 30 мин',
+};
+
+export const PAYMENT_STATUS: Record<string, { label: string; tone: PillTone }> = {
+  PENDING: { label: 'Начат', tone: 'muted' },
+  PAID: { label: 'Оплачен', tone: 'ok' },
+  FAILED: { label: 'Отклонён', tone: 'muted' },
+  EXPIRED: { label: 'Брошен', tone: 'muted' },
+};
+
+export const REFUND_STATUS: Record<string, { label: string; tone: PillTone }> = {
+  PENDING: { label: 'В очереди', tone: 'info' },
+  SUCCEEDED: { label: 'Выполнен', tone: 'ok' },
+  FAILED: { label: 'Ошибка', tone: 'warn' },
+};
+
+export const REFUND_REASON: Record<string, string> = {
+  'order.cancelled': 'отмена заказа',
+  'return.accepted': 'возврат товара',
+  'payment.notNeeded': 'оплата пришла после отмены или дважды',
 };
 
 const dateTime = new Intl.DateTimeFormat('ru-RU', {

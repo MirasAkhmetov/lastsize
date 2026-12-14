@@ -13,21 +13,29 @@ import {
   sellerOrders,
   sellerOrderStatusHistory,
   sql,
+  stores,
   type Transaction,
 } from '@lastsize/db';
+import {
+  commissionFor,
+  CONFIRM_WITHIN_HOURS,
+  PAYMENT_WINDOW_MINUTES,
+  type PaymentMode,
+} from '@lastsize/domain';
+import type { Logger } from '@lastsize/logger';
 import type { FastifyRequest } from 'fastify';
 import { AuditService } from '../audit/audit.service';
 import { CodedConflictException } from '../common/coded-conflict.exception';
 import { DATABASE } from '../infrastructure/infrastructure.module';
+import { APP_LOGGER } from '../logging';
 import { NotificationsService } from '../notifications/notifications.service';
+import { PaymentsService } from '../payments/payments.service';
 import { RateLimiterService } from '../security/rate-limiter.service';
 import { ValidationFailedException } from '../security/zod-validation.pipe';
 import { SyncScheduler } from '../sync/sync-queue';
 import { CartService } from './cart.service';
 import { OrderSecrets } from './order-secrets';
 
-/** A store has this long to confirm a new order before it is cancelled and stock released. */
-export const CONFIRM_WITHIN_HOURS = 24;
 /** Without SMS these limits are the main defence against fake orders. */
 const MAX_PENDING_ORDERS = 2;
 const ORDERS_PER_IP = { name: 'order:ip', limit: 5, windowSeconds: 60 * 60 };
@@ -51,12 +59,17 @@ export class CheckoutService {
     private readonly syncScheduler: SyncScheduler,
     private readonly audit: AuditService,
     private readonly notifications: NotificationsService,
+    private readonly payments: PaymentsService,
+    @Inject(APP_LOGGER) private readonly logger: Logger,
   ) {}
 
   /**
    * Turns the server cart into an order: one part per store, items frozen as a snapshot,
    * stock reserved atomically (all or nothing). Repeating a request with the same
    * Idempotency-Key returns the first order instead of creating another.
+   *
+   * With online payments the order waits for payment for 30 minutes, sizes reserved; stores
+   * only see it once it is paid. Otherwise it goes to the stores at once and is paid there.
    */
   async place(
     customerId: string,
@@ -120,6 +133,26 @@ export class CheckoutService {
         ]);
     }
 
+    const mode: PaymentMode = this.payments.enabled ? 'ONLINE' : 'DIRECT';
+    const rates = new Map(
+      (
+        await this.db
+          .select({ id: stores.id, rate: stores.commissionRate })
+          .from(stores)
+          .where(
+            sql`${stores.id} IN (${sql.join(
+              cart.stores.map((store) => sql`${store.storeId}::uuid`),
+              sql`, `,
+            )})`,
+          )
+      ).map((row) => [row.id, Number(row.rate)]),
+    );
+    const firstStatus = mode === 'ONLINE' ? ('AWAITING_PAYMENT' as const) : ('NEW' as const);
+    const expiresAt =
+      mode === 'ONLINE'
+        ? sql`now() + make_interval(mins => ${PAYMENT_WINDOW_MINUTES})`
+        : sql`now() + make_interval(hours => ${CONFIRM_WITHIN_HOURS})`;
+
     const access = this.secrets.newAccessToken();
     let created: { id: string; number: number; storeIds: string[] };
     const notices: Awaited<ReturnType<NotificationsService['create']>>[] = [];
@@ -134,6 +167,7 @@ export class CheckoutService {
             accessTokenHash: access.hash,
             idempotencyKey,
             itemsTotal: cart.itemsTotal,
+            paymentMode: mode,
           })
           .returning({ id: orders.id, number: orders.number });
         await reserveStock(
@@ -153,13 +187,19 @@ export class CheckoutService {
               deliveryAddress: part.type === 'DELIVERY' ? part.address! : null,
               deliveryComment: part.comment || null,
               itemsTotal: store.itemsTotal,
-              expiresAt: sql`now() + make_interval(hours => ${CONFIRM_WITHIN_HOURS})`,
+              status: firstStatus,
+              // The platform's share is fixed now; a later change of rate does not touch it.
+              platformFee:
+                mode === 'ONLINE'
+                  ? commissionFor(store.itemsTotal, rates.get(store.storeId) ?? 0)
+                  : 0,
+              expiresAt,
             })
             .returning({ id: sellerOrders.id });
           await tx.insert(sellerOrderStatusHistory).values({
             sellerOrderId: sellerOrder!.id,
             fromStatus: null,
-            toStatus: 'NEW',
+            toStatus: firstStatus,
             actorType: 'CUSTOMER',
             actorId: customerId,
           });
@@ -172,15 +212,17 @@ export class CheckoutService {
               unitPrice,
             })),
           );
-          notices.push(
-            await this.notifications.create(
-              tx,
-              { type: 'STORE', id: store.storeId },
-              'order.new',
-              { number: order!.number, total: store.itemsTotal, fulfillment: part.type },
-              `/seller/orders/${sellerOrder!.id}`,
-            ),
-          );
+          // Online orders reach the store when they are paid (PaymentsService).
+          if (mode === 'DIRECT')
+            notices.push(
+              await this.notifications.create(
+                tx,
+                { type: 'STORE', id: store.storeId },
+                'order.new',
+                { number: order!.number, total: store.itemsTotal, fulfillment: part.type },
+                `/seller/orders/${sellerOrder!.id}`,
+              ),
+            );
         }
         await tx.execute(sql`DELETE FROM cart_items WHERE customer_id = ${customerId}`);
         await tx
@@ -222,7 +264,17 @@ export class CheckoutService {
       },
       request,
     );
-    return { number: created.number, accessToken: access.token };
+    // Straight to the bank. If it cannot be reached now, the order page offers to pay again.
+    let paymentUrl: string | null = null;
+    if (mode === 'ONLINE')
+      paymentUrl = await this.payments.payForOrder(created.id).catch((error: unknown) => {
+        this.logger.warn(
+          { err: error, orderId: created.id },
+          'could not start payment at checkout',
+        );
+        return null;
+      });
+    return { number: created.number, accessToken: access.token, paymentUrl };
   }
 
   private async byIdempotencyKey(customerId: string, key: string): Promise<OrderCreated | null> {
@@ -231,16 +283,16 @@ export class CheckoutService {
       .from(orders)
       .where(and(eq(orders.customerId, customerId), eq(orders.idempotencyKey, key)));
     // The link token is shown only once; this device can open the order with its cookie.
-    return existing ? { number: existing.number, accessToken: null } : null;
+    return existing ? { number: existing.number, accessToken: null, paymentUrl: null } : null;
   }
 
-  /** At most two orders waiting for confirmation per device and per phone number. */
+  /** At most two orders waiting for payment or confirmation per device and per phone number. */
   private async assertFewPending(customerId: string, phone: string): Promise<void> {
     const [row] = (
       await this.db.execute<{ pending: number }>(sql`
         SELECT count(DISTINCT o.id)::int AS pending
         FROM orders o JOIN seller_orders so ON so.order_id = o.id
-        WHERE so.status = 'NEW' AND (o.customer_id = ${customerId} OR o.contact_phone = ${phone})`)
+        WHERE so.status IN ('AWAITING_PAYMENT', 'NEW') AND (o.customer_id = ${customerId} OR o.contact_phone = ${phone})`)
     ).rows;
     if ((row?.pending ?? 0) >= MAX_PENDING_ORDERS)
       throw new ValidationFailedException([{ path: 'form', message: 'orders.tooManyPending' }]);

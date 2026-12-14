@@ -80,6 +80,17 @@ describe('loadEnv', () => {
     expect(env.WB_CONTENT_API_URL).toBe('https://content-api.wildberries.ru');
   });
 
+  it('refuses the test bank in production and switches online payments off by default', () => {
+    expect(() => loadEnv(apiEnvSchema, { ...validApiEnv, PAYMENTS_PROVIDER: 'mock' })).toThrow(
+      /PAYMENTS_PROVIDER/,
+    );
+    expect(loadEnv(apiEnvSchema, validApiEnv).PAYMENTS_PROVIDER).toBe('none');
+    expect(
+      loadEnv(apiEnvSchema, { ...validApiEnv, NODE_ENV: 'test', PAYMENTS_PROVIDER: 'mock' })
+        .PAYMENTS_PROVIDER,
+    ).toBe('mock');
+  });
+
   it('treats empty optional secrets as not set and requires key pairs', () => {
     const env = loadEnv(apiEnvSchema, {
       ...validApiEnv,

@@ -11,6 +11,7 @@ const ITEMS = [
   { key: 'navProducts', href: '/seller/products', ready: true },
   { key: 'navInventory', href: '/seller/inventory', ready: false },
   { key: 'navImport', href: '/seller/import', ready: true },
+  { key: 'navFinance', href: '/seller/finance', ready: true },
   { key: 'navNotifications', href: '/seller/notifications', ready: true },
   { key: 'navStore', href: '/seller/store', ready: true },
 ] as const;

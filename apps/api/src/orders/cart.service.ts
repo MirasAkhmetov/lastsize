@@ -1,5 +1,13 @@
 import { Inject, Injectable } from '@nestjs/common';
-import { type Cart, type CartItem, MAX_CART_QUANTITY, productPath } from '@lastsize/contracts';
+import {
+  type Cart as CartView,
+  type CartItem,
+  MAX_CART_QUANTITY,
+  productPath,
+} from '@lastsize/contracts';
+
+/** The cart's contents; the controller adds how it will be paid. */
+type Cart = Omit<CartView, 'paymentMode'>;
 import { type Database, sql } from '@lastsize/db';
 import { DATABASE } from '../infrastructure/infrastructure.module';
 import { toMedia } from '../media/media.service';

@@ -18,6 +18,7 @@ import {
   transitionSellerOrder,
 } from '@lastsize/domain';
 import type { NotificationsService, Recipient } from '../notifications/notifications.service';
+import { recordSale, refundCancelledPart } from '../payments/payment-ledger';
 
 const ACTOR_TYPE: Record<OrderActor, 'USER' | 'CUSTOMER' | 'SYSTEM'> = {
   CUSTOMER: 'CUSTOMER',
@@ -95,6 +96,10 @@ export async function applySellerOrderTransition(
       updatedAt: sql`now()`,
     })
     .where(eq(sellerOrders.id, sellerOrderId));
+  // Money follows the goods: a paid part that is cancelled is refunded, a completed one is
+  // owed to the store.
+  if (transition.to === 'CANCELLED') await refundCancelledPart(tx, sellerOrderId);
+  if (transition.to === 'COMPLETED') await recordSale(tx, sellerOrderId);
   await tx.insert(sellerOrderStatusHistory).values({
     sellerOrderId,
     fromStatus: current.status,
@@ -140,7 +145,12 @@ export async function applySellerOrderTransition(
         `/orders/${context!.number}`,
       ),
     );
-  if (transition.to === 'CANCELLED' && actor.type !== 'STORE')
+  // A store never saw an order that was not paid, so it is not told it went away.
+  if (
+    transition.to === 'CANCELLED' &&
+    actor.type !== 'STORE' &&
+    current.status !== 'AWAITING_PAYMENT'
+  )
     created.push(
       await notifications.create(
         tx,

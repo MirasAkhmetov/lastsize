@@ -26,12 +26,14 @@ import {
   orderDetailSchema,
   orderListSchema,
   type OrderSummary,
+  type PaymentRedirect,
   updateCartItemRequestSchema,
 } from '@lastsize/contracts';
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { Public } from '../auth/decorators';
 import { CustomerSessionService } from '../customer/customer-session.service';
+import { PaymentsService } from '../payments/payments.service';
 import { RateLimiterService } from '../security/rate-limiter.service';
 import { ValidationFailedException, ZodValidationPipe } from '../security/zod-validation.pipe';
 import { CartService } from './cart.service';
@@ -57,13 +59,18 @@ export class OrdersController {
     private readonly orders: OrdersService,
     private readonly secrets: OrderSecrets,
     private readonly rateLimiter: RateLimiterService,
+    private readonly payments: PaymentsService,
   ) {}
+
+  private cartView(cart: Omit<Cart, 'paymentMode'>): Cart {
+    return cartSchema.parse({ ...cart, paymentMode: this.payments.enabled ? 'ONLINE' : 'DIRECT' });
+  }
 
   @Public()
   @Get('cart')
   async getCart(@Req() request: FastifyRequest): Promise<Cart> {
     const customer = await this.sessions.resolve(request);
-    return cartSchema.parse((await this.cart.view(customer?.id ?? null)).cart);
+    return this.cartView((await this.cart.view(customer?.id ?? null)).cart);
   }
 
   @Public()
@@ -83,7 +90,7 @@ export class OrdersController {
   ): Promise<Cart> {
     const customer = await this.sessions.getOrCreate(request, reply);
     await this.cart.add(customer.id, body.variantId);
-    return cartSchema.parse((await this.cart.view(customer.id)).cart);
+    return this.cartView((await this.cart.view(customer.id)).cart);
   }
 
   @Public()
@@ -97,7 +104,7 @@ export class OrdersController {
   ): Promise<Cart> {
     const customer = await this.sessions.getOrCreate(request, reply);
     await this.cart.setQuantity(customer.id, variantId, body.quantity);
-    return cartSchema.parse((await this.cart.view(customer.id)).cart);
+    return this.cartView((await this.cart.view(customer.id)).cart);
   }
 
   @Public()
@@ -108,7 +115,7 @@ export class OrdersController {
   ): Promise<Cart> {
     const customer = await this.sessions.resolve(request);
     if (customer) await this.cart.remove(customer.id, variantId);
-    return cartSchema.parse((await this.cart.view(customer?.id ?? null)).cart);
+    return this.cartView((await this.cart.view(customer?.id ?? null)).cart);
   }
 
   /** Proof-of-work challenge for the checkout form (ALTCHA, solved in the browser). */
@@ -176,6 +183,59 @@ export class OrdersController {
     const customer = await this.sessions.resolve(request);
     const access = { customerId: customer?.id ?? null, token: query.t };
     await this.orders.cancelByCustomer(number, partId, access, request);
+    return orderDetailSchema.parse(await this.orders.detail(number, access));
+  }
+
+  /** Online orders: a new attempt at the bank for the goods; the page sends the buyer there. */
+  @Public()
+  @Post('orders/:number/pay')
+  @HttpCode(200)
+  async pay(
+    @Param('number', orderNumber) number: number,
+    @Query(new ZodValidationPipe(orderAccessQuerySchema))
+    query: z.output<typeof orderAccessQuerySchema>,
+    @Req() request: FastifyRequest,
+  ): Promise<PaymentRedirect> {
+    const customer = await this.sessions.resolve(request);
+    const orderId = await this.orders.idFor(number, {
+      customerId: customer?.id ?? null,
+      token: query.t,
+    });
+    return { redirectUrl: await this.payments.payForOrder(orderId) };
+  }
+
+  /** Online orders: pay the courier price a store entered. */
+  @Public()
+  @Post('orders/:number/parts/:partId/pay-delivery')
+  @HttpCode(200)
+  async payDelivery(
+    @Param('number', orderNumber) number: number,
+    @Param('partId', uuid) partId: string,
+    @Query(new ZodValidationPipe(orderAccessQuerySchema))
+    query: z.output<typeof orderAccessQuerySchema>,
+    @Req() request: FastifyRequest,
+  ): Promise<PaymentRedirect> {
+    const customer = await this.sessions.resolve(request);
+    const orderId = await this.orders.idFor(number, {
+      customerId: customer?.id ?? null,
+      token: query.t,
+    });
+    return { redirectUrl: await this.payments.payForDelivery(orderId, partId) };
+  }
+
+  /** The buyer is back from the bank: ask it right away instead of waiting for its callback. */
+  @Public()
+  @Post('orders/:number/payment/check')
+  @HttpCode(200)
+  async checkPayment(
+    @Param('number', orderNumber) number: number,
+    @Query(new ZodValidationPipe(orderAccessQuerySchema))
+    query: z.output<typeof orderAccessQuerySchema>,
+    @Req() request: FastifyRequest,
+  ): Promise<OrderDetail> {
+    const customer = await this.sessions.resolve(request);
+    const access = { customerId: customer?.id ?? null, token: query.t };
+    await this.payments.checkOrder(await this.orders.idFor(number, access));
     return orderDetailSchema.parse(await this.orders.detail(number, access));
   }
 }

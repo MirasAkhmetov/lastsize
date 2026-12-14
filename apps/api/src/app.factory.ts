@@ -39,6 +39,8 @@ export async function createApp(env: ApiEnv, logger: Logger): Promise<NestFastif
     {
       logger: new PinoNestLogger(logger),
       bufferLogs: false,
+      // Payment providers sign the exact bytes they send; webhooks verify against these.
+      rawBody: true,
     },
   );
 

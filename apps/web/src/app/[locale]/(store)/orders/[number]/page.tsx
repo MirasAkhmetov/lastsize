@@ -11,16 +11,20 @@ export default async function OrderPage({
   searchParams,
 }: {
   params: Promise<{ locale: string; number: string }>;
-  searchParams: Promise<{ t?: string }>;
+  searchParams: Promise<{ t?: string; paid?: string }>;
 }) {
   const { locale, number } = await params;
   setRequestLocale(locale);
-  const { t: token } = await searchParams;
+  const { t: token, paid } = await searchParams;
   const order = await getOrder(number, typeof token === 'string' ? token : undefined);
   if (!order) notFound();
   return (
     <div className="py-6">
-      <OrderView initial={order} token={typeof token === 'string' ? token : undefined} />
+      <OrderView
+        initial={order}
+        token={typeof token === 'string' ? token : undefined}
+        returnedFromBank={paid === '1'}
+      />
     </div>
   );
 }

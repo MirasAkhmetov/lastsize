@@ -24,6 +24,10 @@ const CANCEL_REASONS: Record<string, Record<Lang, string>> = {
   'store.customerUnreachable': { ru: 'магазин не смог дозвониться', kk: 'дүкен хабарласа алмады' },
   'store.customerRefused': { ru: 'вы отказались от заказа', kk: 'сіз тапсырыстан бас тарттыңыз' },
   'store.other': { ru: 'магазин отменил заказ', kk: 'дүкен тапсырысты болдырмады' },
+  'payment.expired': {
+    ru: 'заказ не оплатили за 30 минут',
+    kk: 'тапсырыс 30 минут ішінде төленбеді',
+  },
   'admin.cancelled': {
     ru: 'заказ отменила поддержка LastSize',
     kk: 'тапсырысты LastSize қолдау қызметі болдырмады',
@@ -81,7 +85,48 @@ const TEXTS: Record<string, (p: Params, lang: Lang) => Text> = {
     lang === 'kk'
       ? { title: 'Дүкен бұғатталды', body: String(p.reason ?? '') }
       : { title: 'Магазин заблокирован', body: String(p.reason ?? '') },
+  'order.deliveryPaid': (p, lang) =>
+    lang === 'kk'
+      ? {
+          title: `№${p.number} тапсырыс бойынша жеткізу төленді`,
+          body: 'Курьерді шақыруға болады.',
+        }
+      : { title: `Доставка заказа №${p.number} оплачена`, body: 'Можно вызывать курьера.' },
+  'payout.sent': (p, lang) =>
+    lang === 'kk'
+      ? { title: 'Төлем жіберілді', body: `${money(p.amount)} шотыңызға аударылды.` }
+      : { title: 'Выплата отправлена', body: `${money(p.amount)} переведены на ваш счёт.` },
   // ── to buyers ──
+  'order.paid': (p, lang) =>
+    lang === 'kk'
+      ? {
+          title: `№${p.number} тапсырыс төленді`,
+          body: 'Дүкен тапсырысты растағанда хабарлаймыз.',
+        }
+      : {
+          title: `Заказ №${p.number} оплачен`,
+          body: 'Сообщим, когда магазин подтвердит заказ.',
+        },
+  'order.deliveryBilled': (p, lang) =>
+    lang === 'kk'
+      ? {
+          title: `№${p.number} тапсырыс бойынша жеткізуді төлеңіз`,
+          body: `${p.storeName}: курьер ${money(p.courierFee)}. Төлегеннен кейін дүкен курьерді шақырады.`,
+        }
+      : {
+          title: `Оплатите доставку заказа №${p.number}`,
+          body: `${p.storeName}: курьер ${money(p.courierFee)}. После оплаты магазин вызовет курьера.`,
+        },
+  'refund.succeeded': (p, lang) =>
+    lang === 'kk'
+      ? {
+          title: 'Ақша картаға қайтарылды',
+          body: `№${p.number} тапсырыс: ${money(p.amount)}. Банкке байланысты 1–10 күнде түседі.`,
+        }
+      : {
+          title: 'Деньги возвращены на карту',
+          body: `Заказ №${p.number}: ${money(p.amount)}. Зачисление занимает 1–10 дней, в зависимости от банка.`,
+        },
   'order.confirmed': (p, lang) =>
     lang === 'kk'
       ? { title: `№${p.number} тапсырыс расталды`, body: `${p.storeName} тапсырысты растады.` }

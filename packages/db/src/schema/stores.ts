@@ -47,7 +47,11 @@ export const stores = pgTable(
     coverKey: text('cover_key'),
     instagram: text('instagram'),
     /** Share of a completed seller order taken by the platform, e.g. 0.0500 = 5%. */
+    /** The platform's share of online sales, e.g. 0.1000 = 10%. Set by admins. */
     commissionRate: numeric('commission_rate', { precision: 5, scale: 4 }).notNull().default('0'),
+    /** Where payouts for online sales go. Entered by the store owner. */
+    payoutIban: text('payout_iban'),
+    payoutRecipient: text('payout_recipient'),
     rating: numeric('rating', { precision: 3, scale: 2 }),
     verifiedAt: timestamp('verified_at', { withTimezone: true }),
     verifiedBy: uuid('verified_by').references(() => users.id),

@@ -132,7 +132,7 @@ describe.runIf(storageEnabled)('cart and checkout', { timeout: 30_000 }, () => {
 
     // A double click with the same key returns the same order.
     const again = await checkout(b, [{ storeId: a.storeId, type: 'PICKUP' }], key);
-    expect(again.json()).toEqual({ number, accessToken: null });
+    expect(again.json()).toEqual({ number, accessToken: null, paymentUrl: null });
     expect(await h.database.db.select().from(orders).where(eq(orders.number, number))).toHaveLength(
       1,
     );

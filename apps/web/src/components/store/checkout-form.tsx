@@ -23,6 +23,7 @@ import { useTranslations } from 'next-intl';
 import { type FormEvent, useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useRouter } from '@/i18n/navigation';
 import { announceCartCount } from './cart-count';
+import { rememberOrderToken } from './order-view';
 
 type AltchaWidget = HTMLElement & {
   verify: () => Promise<{ payload: string } | null>;
@@ -128,6 +129,12 @@ export function CheckoutForm() {
             { headers: { 'idempotency-key': idempotencyKey.current } },
           );
           announceCartCount(0);
+          // Online payment: straight to the bank, which sends the buyer back to the order.
+          if (created.paymentUrl) {
+            if (created.accessToken) rememberOrderToken(created.number, created.accessToken);
+            window.location.assign(created.paymentUrl);
+            return;
+          }
           router.replace(
             `/checkout/success/${created.number}${created.accessToken ? `?t=${created.accessToken}` : ''}`,
           );
@@ -322,7 +329,9 @@ export function CheckoutForm() {
 
         <section className="grid gap-1 rounded-2xl border border-line bg-surface p-4">
           <h2 className="font-bold">{t('payment')}</h2>
-          <p className="text-[13px] text-muted">{t('paymentText')}</p>
+          <p className="text-[13px] text-muted">
+            {cart.paymentMode === 'ONLINE' ? t('paymentOnline') : t('paymentText')}
+          </p>
         </section>
       </div>
 
@@ -332,13 +341,17 @@ export function CheckoutForm() {
           <span>{t('items')}</span>
           <span>{formatPrice(cart.itemsTotal)}</span>
         </div>
-        <p className="text-[12.5px] text-muted">{t('deliveryExtra')}</p>
+        <p className="text-[12.5px] text-muted">
+          {cart.paymentMode === 'ONLINE' ? t('deliveryExtraOnline') : t('deliveryExtra')}
+        </p>
         <Button type="submit" block disabled={pending !== null || cart.hasProblems}>
           {pending === 'verifying'
             ? t('verifying')
             : pending === 'placing'
               ? t('placing')
-              : t('place')}
+              : cart.paymentMode === 'ONLINE'
+                ? t('placeAndPay')
+                : t('place')}
         </Button>
         <p className="text-[11.5px] text-muted">{t('terms')}</p>
         <altcha-widget

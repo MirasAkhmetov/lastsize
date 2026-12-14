@@ -5,7 +5,7 @@ import { cookieHeader, type Harness, uniquePhone } from './harness';
 
 export const PASSWORD = 'correct-horse-battery';
 
-type Method = 'GET' | 'POST' | 'PATCH' | 'DELETE';
+type Method = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
 export interface RequestOptions {
   cookie?: string;
   body?: unknown;

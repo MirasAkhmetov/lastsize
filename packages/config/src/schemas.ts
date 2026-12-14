@@ -86,6 +86,13 @@ export const apiEnvSchema = z
       .string()
       .regex(/^(mailto:|https:\/\/)/)
       .default('mailto:support@lastsize.kz'),
+
+    /**
+     * Who takes online card payments. "none": buyers pay the store directly, as before.
+     * "mock": a test bank inside this app, for development and tests only (refused in
+     * production). A real bank is added as another value with its own keys.
+     */
+    PAYMENTS_PROVIDER: z.enum(['none', 'mock']).default('none'),
   })
   .refine((env) => Boolean(env.VAPID_PUBLIC_KEY) === Boolean(env.VAPID_PRIVATE_KEY), {
     path: ['VAPID_PRIVATE_KEY'],
@@ -98,6 +105,10 @@ export const apiEnvSchema = z
   .refine((env) => !(env.NODE_ENV === 'production' && env.IMPORT_ALLOW_PRIVATE_HOSTS), {
     path: ['IMPORT_ALLOW_PRIVATE_HOSTS'],
     message: 'must not be enabled in production',
+  })
+  .refine((env) => !(env.NODE_ENV === 'production' && env.PAYMENTS_PROVIDER === 'mock'), {
+    path: ['PAYMENTS_PROVIDER'],
+    message: 'the test bank must not be used in production',
   });
 export type ApiEnv = z.infer<typeof apiEnvSchema>;
 

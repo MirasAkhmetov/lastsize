@@ -4,7 +4,7 @@ import {
   ApiError,
   apiRequest,
   NetworkError,
-  REFUND_METHODS,
+  STORE_REFUND_METHODS,
   type SellerOrderDetail,
   STORE_CANCEL_REASONS,
   type StoreActionRequest,
@@ -95,7 +95,11 @@ export function SellerOrderView({
     if (can('confirm')) return t('confirmHint');
     if (can('readyForPickup')) return t('readyHint');
     if (can('markPaid')) return t('payHint');
-    if (can('requestCourier')) return t('courierHint');
+    if (can('billDelivery')) return t('billHint');
+    if (order.paymentMode === 'ONLINE' && order.status === 'CONFIRMED' && !order.deliveryPaid)
+      return t('waitDeliveryPayment');
+    if (can('requestCourier'))
+      return order.paymentMode === 'ONLINE' ? t('courierHintOnline') : t('courierHint');
     if (can('handToCourier')) return t('handHint');
     if (can('complete'))
       return order.fulfillment === 'PICKUP' ? t('pickupHint') : t('deliveredHint');
@@ -108,8 +112,20 @@ export function SellerOrderView({
     const trackingUrl = String(data.get('trackingUrl') ?? '').trim();
     void act({
       action: 'requestCourier',
-      courierFee: parseTenge(String(data.get('courierFee') ?? '')) ?? -1,
+      // Online orders: the buyer already paid the price the store entered.
+      ...(order.paymentMode === 'ONLINE'
+        ? {}
+        : { courierFee: parseTenge(String(data.get('courierFee') ?? '')) ?? -1 }),
       ...(trackingUrl ? { trackingUrl } : {}),
+    });
+  }
+
+  function billDelivery(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const data = new FormData(event.currentTarget);
+    void act({
+      action: 'billDelivery',
+      courierFee: parseTenge(String(data.get('courierFee') ?? '')) ?? -1,
     });
   }
 
@@ -188,10 +204,10 @@ export function SellerOrderView({
               </Button>
             )}
           </div>
-          {can('requestCourier') && (
+          {can('billDelivery') && (
             <form
-              onSubmit={requestCourier}
-              className="grid gap-3 md:grid-cols-[180px_1fr_auto] md:items-end"
+              onSubmit={billDelivery}
+              className="grid gap-3 md:grid-cols-[180px_auto] md:items-end"
               noValidate
             >
               <TextField
@@ -201,6 +217,26 @@ export function SellerOrderView({
                 error={fieldErrors.courierFee}
                 required
               />
+              <Button type="submit" disabled={pending}>
+                {t('actions.billDelivery')}
+              </Button>
+            </form>
+          )}
+          {can('requestCourier') && (
+            <form
+              onSubmit={requestCourier}
+              className="grid gap-3 md:grid-cols-[180px_1fr_auto] md:items-end"
+              noValidate
+            >
+              {order.paymentMode === 'DIRECT' && (
+                <TextField
+                  label={t('courierFee')}
+                  name="courierFee"
+                  inputMode="numeric"
+                  error={fieldErrors.courierFee}
+                  required
+                />
+              )}
               <TextField
                 label={t('trackingUrl')}
                 name="trackingUrl"
@@ -270,10 +306,22 @@ export function SellerOrderView({
         <Row label={t('fulfillment')}>
           {order.fulfillment === 'PICKUP' ? t('pickup') : t('delivery')}
         </Row>
-        {order.fulfillment === 'DELIVERY' && (
-          <Row label={t('payment')}>
-            {order.paymentStatus === 'PAID_TO_SELLER' ? t('paid') : t('unpaid')}
-          </Row>
+        {order.paymentMode === 'ONLINE' ? (
+          <>
+            <Row label={t('payment')}>{t('paidOnline')}</Row>
+            <Row label={t('platformFee')}>{formatPrice(order.platformFee)}</Row>
+            {order.fulfillment === 'DELIVERY' && order.courierFee !== null && (
+              <Row label={t('deliveryPayment')}>
+                {order.deliveryPaid ? t('paid') : t('deliveryUnpaid')}
+              </Row>
+            )}
+          </>
+        ) : (
+          order.fulfillment === 'DELIVERY' && (
+            <Row label={t('payment')}>
+              {order.paymentStatus === 'PAID_TO_SELLER' ? t('paid') : t('unpaid')}
+            </Row>
+          )
         )}
         {order.deliveryAddress && <Row label={t('address')}>{order.deliveryAddress}</Row>}
         {order.deliveryComment && <Row label={t('comment')}>{order.deliveryComment}</Row>}
@@ -369,7 +417,8 @@ function ReturnsPanel({
   const format = useFormatter();
   const [quantities, setQuantities] = useState<Record<string, number>>({});
   const [reason, setReason] = useState('');
-  const [refundMethod, setRefundMethod] = useState<(typeof REFUND_METHODS)[number]>('KASPI');
+  const [refundMethod, setRefundMethod] = useState<(typeof STORE_REFUND_METHODS)[number]>('KASPI');
+  const online = order.paymentMode === 'ONLINE';
 
   const items = Object.entries(quantities)
     .filter(([, quantity]) => quantity > 0)
@@ -378,7 +427,7 @@ function ReturnsPanel({
   async function decide(decision: 'accept' | 'reject') {
     const ok = await onSubmit(
       decision === 'accept'
-        ? { items, decision, refundMethod }
+        ? { items, decision, ...(online ? {} : { refundMethod }) }
         : { items, decision, reason: reason.trim() },
     );
     if (ok) {
@@ -429,15 +478,19 @@ function ReturnsPanel({
           </ul>
           <div className="grid gap-3 md:grid-cols-2 md:items-start">
             <div className="grid gap-2">
-              <SelectField
-                label={t('refundMethod')}
-                value={refundMethod}
-                onChange={(event) => setRefundMethod(event.target.value as typeof refundMethod)}
-                options={REFUND_METHODS.map((value) => ({
-                  value,
-                  label: t(`refundMethods.${value}`),
-                }))}
-              />
+              {online ? (
+                <p className="text-[13px] text-muted">{t('refundOnlineHint')}</p>
+              ) : (
+                <SelectField
+                  label={t('refundMethod')}
+                  value={refundMethod}
+                  onChange={(event) => setRefundMethod(event.target.value as typeof refundMethod)}
+                  options={STORE_REFUND_METHODS.map((value) => ({
+                    value,
+                    label: t(`refundMethods.${value}`),
+                  }))}
+                />
+              )}
               <Button
                 disabled={pending || items.length === 0}
                 onClick={() => void decide('accept')}

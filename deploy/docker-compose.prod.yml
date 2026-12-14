@@ -105,6 +105,7 @@ services:
       # Optional: Telegram bot for sellers and browser push (empty = switched off).
       TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
       TELEGRAM_BOT_USERNAME: ${TELEGRAM_BOT_USERNAME:-}
+      PAYMENTS_PROVIDER: ${PAYMENTS_PROVIDER:-none}
       VAPID_PUBLIC_KEY: ${VAPID_PUBLIC_KEY:-}
       VAPID_PRIVATE_KEY: ${VAPID_PRIVATE_KEY:-}
     depends_on:

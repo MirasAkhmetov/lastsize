@@ -11,6 +11,8 @@ import {
   type ProductList,
   productListSchema,
   type StoreStatus,
+  type AdminPayoutList,
+  adminPayoutListSchema,
   type AdminOrderDetail,
   adminOrderDetailSchema,
   type AdminOrderList,
@@ -122,4 +124,9 @@ export async function getBlockedPhones(): Promise<BlockedPhone[]> {
 
 export async function getIntegrationHealth(): Promise<IntegrationHealth[]> {
   return (await apiGet('/admin/integrations', integrationHealthListSchema)) ?? [];
+}
+
+/** Balances of stores from online sales; needs payment:read. */
+export function getPayouts(): Promise<AdminPayoutList | null> {
+  return apiGet('/admin/payouts', adminPayoutListSchema);
 }

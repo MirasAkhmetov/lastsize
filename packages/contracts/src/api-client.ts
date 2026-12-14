@@ -30,7 +30,7 @@ export class NetworkError extends Error {
  * and the admin panel. Session cookies are HttpOnly and never touched by JavaScript.
  */
 export async function apiRequest<T>(
-  method: 'GET' | 'POST' | 'PATCH' | 'DELETE',
+  method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE',
   path: string,
   body?: unknown,
   options: { headers?: Record<string, string> } = {},

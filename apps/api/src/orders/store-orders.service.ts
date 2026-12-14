@@ -21,6 +21,7 @@ import { NotificationsService } from '../notifications/notifications.service';
 import { RateLimiterService } from '../security/rate-limiter.service';
 import { ValidationFailedException } from '../security/zod-validation.pipe';
 import { SyncScheduler } from '../sync/sync-queue';
+import { refundReturnedGoods } from '../payments/payment-ledger';
 import { OrderSecrets } from './order-secrets';
 import { applySellerOrderTransition } from './seller-order-transitions';
 
@@ -52,11 +53,17 @@ export class StoreOrdersService {
     actor: Actor,
   ): Promise<void> {
     const part = await this.part(storeId, sellerOrderId);
+    const online = part.paymentMode === 'ONLINE';
     if (!storeActions(part).includes(body.action)) {
-      if (body.action === 'requestCourier' && part.paymentStatus !== 'PAID_TO_SELLER')
-        throw new ValidationFailedException([{ path: 'action', message: 'order.notPaid' }]);
+      if (body.action === 'requestCourier' && part.status === 'CONFIRMED')
+        throw new ValidationFailedException([
+          { path: 'action', message: online ? 'order.deliveryNotPaid' : 'order.notPaid' },
+        ]);
       throw new ConflictException('Это действие недоступно для заказа в текущем статусе');
     }
+    // Orders paid at the store: the courier price comes with the courier request.
+    if (body.action === 'requestCourier' && !online && body.courierFee === undefined)
+      throw new ValidationFailedException([{ path: 'courierFee', message: 'courierFee.required' }]);
     if (body.action === 'complete' && part.fulfillment === 'PICKUP') {
       await this.rateLimiter.consume(PICKUP_CODE_ATTEMPTS, sellerOrderId);
       if (body.pickupCode !== this.secrets.pickupCode(sellerOrderId))
@@ -68,6 +75,44 @@ export class StoreOrdersService {
     const actorRef = { type: 'STORE' as const, id: actor.userId };
     const created: Awaited<ReturnType<NotificationsService['create']>>[] = [];
     await this.db.transaction(async (tx) => {
+      if (body.action === 'billDelivery') {
+        // Free delivery needs no payment; otherwise the buyer pays it on the order page.
+        const [billed] = await tx
+          .update(sellerOrders)
+          .set({
+            courierFee: body.courierFee,
+            ...(body.courierFee === 0 ? { deliveryPaidAt: sql`now()` } : {}),
+          })
+          .where(
+            and(
+              eq(sellerOrders.id, sellerOrderId),
+              eq(sellerOrders.status, 'CONFIRMED'),
+              sql`${sellerOrders.courierFee} IS NULL`,
+            ),
+          )
+          .returning({ orderId: sellerOrders.orderId, location: sellerOrders.locationSnapshot });
+        if (!billed) throw new ConflictException('Заказ только что изменился. Обновите страницу.');
+        if (body.courierFee > 0) {
+          const [order] = await tx
+            .select({ number: orders.number, customerId: orders.customerId })
+            .from(orders)
+            .where(eq(orders.id, billed.orderId));
+          created.push(
+            await this.notifications.create(
+              tx,
+              { type: 'CUSTOMER', id: order!.customerId },
+              'order.deliveryBilled',
+              {
+                number: order!.number,
+                courierFee: body.courierFee,
+                storeName: billed.location.storeName,
+              },
+              `/orders/${order!.number}`,
+            ),
+          );
+        }
+        return;
+      }
       if (body.action === 'markPaid') {
         // Only from the state the page saw: a concurrent change makes this a no-op conflict.
         const [updated] = await tx
@@ -84,11 +129,15 @@ export class StoreOrdersService {
         if (!updated) throw new ConflictException('Заказ только что изменился. Обновите страницу.');
         return;
       }
-      // The courier's price goes in first, so the buyer's notification can tell it.
+      // The courier's price goes in first, so the buyer's notification can tell it. Online
+      // orders already have it (billDelivery) and keep the price the buyer paid.
       if (body.action === 'requestCourier') {
         await tx
           .update(sellerOrders)
-          .set({ courierFee: body.courierFee, courierTrackingUrl: body.trackingUrl ?? null })
+          .set({
+            ...(online ? {} : { courierFee: body.courierFee }),
+            courierTrackingUrl: body.trackingUrl ?? null,
+          })
           .where(eq(sellerOrders.id, sellerOrderId));
       }
       const reason = body.action === 'cancel' ? body.reason : undefined;
@@ -108,10 +157,10 @@ export class StoreOrdersService {
           .where(eq(sellerOrders.id, sellerOrderId));
       }
       if (body.action === 'complete') {
-        // Pickup orders are paid at the counter.
+        // Pickup orders paid at the store are paid at the counter.
         await tx
           .update(sellerOrders)
-          .set({ completedAt: sql`now()`, paymentStatus: 'PAID_TO_SELLER' })
+          .set({ completedAt: sql`now()`, ...(online ? {} : { paymentStatus: 'PAID_TO_SELLER' }) })
           .where(eq(sellerOrders.id, sellerOrderId));
       }
     });
@@ -128,7 +177,7 @@ export class StoreOrdersService {
         metadata:
           body.action === 'cancel'
             ? { reason: body.reason }
-            : body.action === 'requestCourier'
+            : body.action === 'requestCourier' || body.action === 'billDelivery'
               ? { courierFee: body.courierFee }
               : undefined,
       },
@@ -179,13 +228,24 @@ export class StoreOrdersService {
       }
 
       const accepted = body.decision === 'accept';
+      // Paid online: the platform refunds the card. Paid at the store: the store says how it
+      // gave the money back.
+      const refundedOnline = accepted && (await refundReturnedGoods(tx, sellerOrderId, body.items));
+      if (accepted && !refundedOnline && !body.refundMethod)
+        throw new ValidationFailedException([
+          { path: 'refundMethod', message: 'return.refundMethodRequired' },
+        ]);
       await tx.insert(returnItems).values(
         body.items.map((item) => ({
           orderItemId: item.orderItemId,
           quantity: item.quantity,
           status: accepted ? ('ACCEPTED' as const) : ('REJECTED' as const),
           reason: accepted ? (body.reason ?? null) : body.reason!,
-          refundMethod: accepted ? body.refundMethod! : null,
+          refundMethod: accepted
+            ? refundedOnline
+              ? ('ONLINE' as const)
+              : body.refundMethod!
+            : null,
           processedBy: actor.userId,
         })),
       );
@@ -247,10 +307,14 @@ export class StoreOrdersService {
         status: sellerOrders.status,
         fulfillment: sellerOrders.fulfillment,
         paymentStatus: sellerOrders.paymentStatus,
+        paymentMode: orders.paymentMode,
+        courierFee: sellerOrders.courierFee,
+        deliveryPaidAt: sellerOrders.deliveryPaidAt,
       })
       .from(sellerOrders)
+      .innerJoin(orders, eq(orders.id, sellerOrders.orderId))
       .where(and(eq(sellerOrders.id, sellerOrderId), eq(sellerOrders.storeId, storeId)));
-    if (!part) throw new NotFoundException('Заказ не найден');
-    return part;
+    if (!part || part.status === 'AWAITING_PAYMENT') throw new NotFoundException('Заказ не найден');
+    return { ...part, deliveryPaid: part.deliveryPaidAt !== null };
   }
 }

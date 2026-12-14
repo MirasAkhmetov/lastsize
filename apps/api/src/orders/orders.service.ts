@@ -17,8 +17,10 @@ import {
   eq,
   inArray,
   lt,
+  ne,
   orderItems,
   orders,
+  refunds,
   returnItems,
   sellerOrders,
   sellerOrderStatusHistory,
@@ -163,6 +165,12 @@ export class OrdersService {
         .orderBy(asc(sellerOrderStatusHistory.createdAt)),
     ]);
     const returns = await this.returnsFor(items);
+    const partRefunds = await this.db
+      .select()
+      .from(refunds)
+      .where(inArray(refunds.sellerOrderId, ids))
+      .orderBy(asc(refunds.createdAt));
+    const unpaid = parts.filter((part) => part.status === 'AWAITING_PAYMENT');
     return {
       number: order.number,
       createdAt: order.createdAt.toISOString(),
@@ -170,8 +178,12 @@ export class OrdersService {
       contactPhone: order.contactPhone,
       status: overallOrderStatus(parts.map((part) => part.status)),
       itemsTotal: order.itemsTotal,
+      paymentMode: order.paymentMode,
+      payBy: unpaid.length
+        ? new Date(Math.min(...unpaid.map((part) => part.expiresAt.getTime()))).toISOString()
+        : null,
       parts: parts.map((part) => {
-        const open = !FINAL_STATUSES.includes(part.status);
+        const open = !FINAL_STATUSES.includes(part.status) && part.status !== 'AWAITING_PAYMENT';
         return {
           id: part.id,
           store: {
@@ -187,6 +199,20 @@ export class OrdersService {
           courierFee: part.courierFee,
           courierTrackingUrl: part.courierTrackingUrl,
           paymentStatus: part.paymentStatus,
+          deliveryPaymentDue:
+            order.paymentMode === 'ONLINE' &&
+            part.status === 'CONFIRMED' &&
+            (part.courierFee ?? 0) > 0 &&
+            part.deliveryPaidAt === null,
+          refunds: partRefunds
+            .filter((refund) => refund.sellerOrderId === part.id)
+            .map((refund) => ({
+              amount: refund.amount,
+              // A refund the bank keeps refusing is still in progress for the buyer.
+              status: refund.status === 'SUCCEEDED' ? ('SUCCEEDED' as const) : ('PENDING' as const),
+              reason: refund.reason,
+              at: refund.createdAt.toISOString(),
+            })),
           itemsTotal: part.itemsTotal,
           cancelReason: part.cancelReason,
           pickupBy: part.status === 'READY_FOR_PICKUP' ? part.expiresAt.toISOString() : null,
@@ -205,6 +231,14 @@ export class OrdersService {
         };
       }),
     };
+  }
+
+  /** The order's id, if this device or order link may open it (else "not found"). */
+  async idFor(
+    number: number,
+    access: { customerId: string | null; token?: string },
+  ): Promise<string> {
+    return (await this.accessible(number, access)).id;
   }
 
   /** The buyer changed their mind before the store confirmed: the reservation is released. */
@@ -245,8 +279,9 @@ export class OrdersService {
   }
 
   /**
-   * Overdue orders: not confirmed within 24 hours, or a ready pickup not collected within
-   * 48 hours. They are cancelled and the stock goes back on sale. Run by the worker.
+   * Overdue orders: not paid within 30 minutes, not confirmed within 24 hours, or a ready
+   * pickup not collected within 48 hours. They are cancelled and the stock goes back on
+   * sale. Run by the worker, after it has asked the bank about open payments.
    */
   async expireOverdue(): Promise<number> {
     const due = await this.db
@@ -254,7 +289,7 @@ export class OrdersService {
       .from(sellerOrders)
       .where(
         and(
-          inArray(sellerOrders.status, ['NEW', 'READY_FOR_PICKUP']),
+          inArray(sellerOrders.status, ['AWAITING_PAYMENT', 'NEW', 'READY_FOR_PICKUP']),
           lt(sellerOrders.expiresAt, sql`now()`),
         ),
       )
@@ -271,7 +306,11 @@ export class OrdersService {
             id,
             'cancel',
             { type: 'SYSTEM', id: null },
-            status === 'NEW' ? 'system.notConfirmed' : 'system.notPickedUp',
+            status === 'AWAITING_PAYMENT'
+              ? 'payment.expired'
+              : status === 'NEW'
+                ? 'system.notConfirmed'
+                : 'system.notPickedUp',
             this.notifications,
           ),
         )
@@ -325,8 +364,10 @@ export class OrdersService {
     const search = digits
       ? sql`(${orders.number}::text = ${digits} OR ${orders.contactPhone} LIKE ${`%${digits}%`})`
       : undefined;
+    // Orders not paid yet are not the store's business.
     const where = and(
       eq(sellerOrders.storeId, storeId),
+      ne(sellerOrders.status, 'AWAITING_PAYMENT'),
       status ? eq(sellerOrders.status, status) : undefined,
       search,
     );
@@ -358,7 +399,7 @@ export class OrdersService {
       this.db
         .select({ status: sellerOrders.status, total: count() })
         .from(sellerOrders)
-        .where(eq(sellerOrders.storeId, storeId))
+        .where(and(eq(sellerOrders.storeId, storeId), ne(sellerOrders.status, 'AWAITING_PAYMENT')))
         .groupBy(sellerOrders.status),
     ]);
     return {
@@ -377,14 +418,26 @@ export class OrdersService {
     };
   }
 
-  async sellerDetail(storeId: string, sellerOrderId: string): Promise<SellerOrderDetail> {
+  /** `includeUnpaid` is for the platform's own staff; stores never see unpaid orders. */
+  async sellerDetail(
+    storeId: string,
+    sellerOrderId: string,
+    { includeUnpaid = false } = {},
+  ): Promise<SellerOrderDetail> {
     const [row] = await this.db
       .select({ part: sellerOrders, order: orders })
       .from(sellerOrders)
       .innerJoin(orders, eq(orders.id, sellerOrders.orderId))
-      .where(and(eq(sellerOrders.id, sellerOrderId), eq(sellerOrders.storeId, storeId)));
+      .where(
+        and(
+          eq(sellerOrders.id, sellerOrderId),
+          eq(sellerOrders.storeId, storeId),
+          includeUnpaid ? undefined : ne(sellerOrders.status, 'AWAITING_PAYMENT'),
+        ),
+      );
     if (!row) throw new NotFoundException('Заказ не найден');
     const { part, order } = row;
+    const deliveryPaid = part.deliveryPaidAt !== null;
     const [items, history] = await Promise.all([
       this.db
         .select()
@@ -414,10 +467,13 @@ export class OrdersService {
       courierFee: part.courierFee,
       courierTrackingUrl: part.courierTrackingUrl,
       paymentStatus: part.paymentStatus,
+      paymentMode: order.paymentMode,
+      deliveryPaid,
+      platformFee: part.platformFee,
       cancelReason: part.cancelReason,
       pickupBy: part.status === 'READY_FOR_PICKUP' ? part.expiresAt.toISOString() : null,
       returnBy: part.completedAt ? returnDeadline(part.completedAt).toISOString() : null,
-      actions: storeActions(part),
+      actions: storeActions({ ...part, paymentMode: order.paymentMode, deliveryPaid }),
       canProcessReturn: part.status === 'COMPLETED' && canAcceptReturn(part.completedAt),
       returns: returns.map(({ sellerOrderId: _, orderItemId: __, ...entry }) => entry),
       items: items.map((item) => ({

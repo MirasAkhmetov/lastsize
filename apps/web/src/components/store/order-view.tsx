@@ -1,6 +1,12 @@
 'use client';
 
-import { ApiError, apiRequest, NetworkError, type OrderDetail } from '@lastsize/contracts';
+import {
+  ApiError,
+  apiRequest,
+  NetworkError,
+  type OrderDetail,
+  type PaymentRedirect,
+} from '@lastsize/contracts';
 import {
   Button,
   DiscountBadge,
@@ -12,10 +18,11 @@ import {
   useToast,
 } from '@lastsize/ui';
 import { useFormatter, useTranslations } from 'next-intl';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Link } from '@/i18n/navigation';
 
 const PART_TONES: Record<OrderDetail['parts'][number]['status'], PillTone> = {
+  AWAITING_PAYMENT: 'warn',
   NEW: 'warn',
   CONFIRMED: 'info',
   READY_FOR_PICKUP: 'ok',
@@ -25,8 +32,31 @@ const PART_TONES: Record<OrderDetail['parts'][number]['status'], PillTone> = {
   CANCELLED: 'muted',
 };
 
-/** A buyer's order, one block per store; each store confirms and hands over its part. */
-export function OrderView({ initial, token }: { initial: OrderDetail; token?: string }) {
+const tokenKey = (number: number) => `lastsize:order-token:${number}`;
+
+/** Keeps the order link's token in this tab while the buyer is away paying at the bank. */
+export function rememberOrderToken(number: number, token: string) {
+  try {
+    sessionStorage.setItem(tokenKey(number), token);
+  } catch {
+    // Private mode without storage: the device cookie still opens the order.
+  }
+}
+
+/**
+ * A buyer's order, one block per store; each store confirms and hands over its part.
+ * `returnedFromBank` is set when the bank sent the buyer back here: the payment is checked
+ * at once rather than waiting for the bank's notification.
+ */
+export function OrderView({
+  initial,
+  token,
+  returnedFromBank = false,
+}: {
+  initial: OrderDetail;
+  token?: string;
+  returnedFromBank?: boolean;
+}) {
   const t = useTranslations('orders');
   const errors = useTranslations('errors');
   const format = useFormatter();
@@ -34,13 +64,67 @@ export function OrderView({ initial, token }: { initial: OrderDetail; token?: st
   const [order, setOrder] = useState(initial);
   const [pending, setPending] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [savedToken, setSavedToken] = useState<string | null>(null);
+  const checked = useRef(false);
+  const query = token ? `?t=${encodeURIComponent(token)}` : '';
+
+  const problem = (cause: unknown) =>
+    cause instanceof ApiError
+      ? (cause.problem?.detail ?? errors('generic'))
+      : cause instanceof NetworkError
+        ? errors('network')
+        : errors('generic');
+
+  useEffect(() => {
+    if (token) return;
+    try {
+      setSavedToken(sessionStorage.getItem(tokenKey(initial.number)));
+    } catch {
+      // No storage: nothing was saved.
+    }
+  }, [initial.number, token]);
+
+  // Back from the bank: ask for the result a few times while the bank finishes.
+  useEffect(() => {
+    if (!returnedFromBank || checked.current) return;
+    checked.current = true;
+    const waiting = (detail: OrderDetail) =>
+      detail.status === 'AWAITING_PAYMENT' || detail.parts.some((part) => part.deliveryPaymentDue);
+    if (!waiting(initial)) return;
+    let cancelled = false;
+    void (async () => {
+      setPending('check');
+      try {
+        for (let attempt = 0; attempt < 4 && !cancelled; attempt += 1) {
+          const detail = await apiRequest<OrderDetail>(
+            'POST',
+            `/orders/${initial.number}/payment/check${query}`,
+          );
+          if (cancelled) return;
+          setOrder(detail);
+          if (!waiting(detail)) {
+            toast({ title: t('paidNow') });
+            return;
+          }
+          await new Promise((resolve) => setTimeout(resolve, 2000));
+        }
+        if (!cancelled) setError(t('notPaidYet'));
+      } catch (cause) {
+        if (!cancelled) setError(problem(cause));
+      } finally {
+        if (!cancelled) setPending(null);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [returnedFromBank]);
 
   async function cancel(partId: string) {
     if (!window.confirm(t('cancelConfirm'))) return;
     setPending(partId);
     setError(null);
     try {
-      const query = token ? `?t=${encodeURIComponent(token)}` : '';
       setOrder(
         await apiRequest<OrderDetail>(
           'POST',
@@ -49,17 +133,29 @@ export function OrderView({ initial, token }: { initial: OrderDetail; token?: st
       );
       toast({ title: t('cancelled') });
     } catch (cause) {
-      setError(
-        cause instanceof ApiError
-          ? (cause.problem?.detail ?? errors('generic'))
-          : cause instanceof NetworkError
-            ? errors('network')
-            : errors('generic'),
-      );
+      setError(problem(cause));
     } finally {
       setPending(null);
     }
   }
+
+  /** Opens the bank's page; the bank sends the buyer back to this order. */
+  async function pay(path: string, key: string) {
+    setPending(key);
+    setError(null);
+    try {
+      const { redirectUrl } = await apiRequest<PaymentRedirect>('POST', `${path}${query}`);
+      if (token) rememberOrderToken(order.number, token);
+      window.location.assign(redirectUrl);
+    } catch (cause) {
+      setError(problem(cause));
+      setPending(null);
+    }
+  }
+
+  const awaitingTotal = order.parts
+    .filter((part) => part.status === 'AWAITING_PAYMENT')
+    .reduce((sum, part) => sum + part.itemsTotal, 0);
 
   const time = (iso: string) =>
     format.dateTime(new Date(iso), {
@@ -87,6 +183,27 @@ export function OrderView({ initial, token }: { initial: OrderDetail; token?: st
         </Pill>
       </div>
       {error && <Notice>{error}</Notice>}
+      {savedToken && <OrderLink number={order.number} token={savedToken} />}
+
+      {order.status === 'AWAITING_PAYMENT' && order.payBy && (
+        <section className="grid gap-3 rounded-2xl border border-line bg-surface p-4">
+          <div>
+            <h2 className="font-bold">{t('payTitle')}</h2>
+            <p className="text-[13px] text-muted">{t('payText', { time: time(order.payBy) })}</p>
+          </div>
+          <Button
+            block
+            disabled={pending !== null}
+            onClick={() => void pay(`/orders/${order.number}/pay`, 'pay')}
+          >
+            {pending === 'pay'
+              ? t('paying')
+              : pending === 'check'
+                ? t('checking')
+                : t('payButton', { price: formatPrice(awaitingTotal) })}
+          </Button>
+        </section>
+      )}
 
       {order.parts.map((part) => (
         <section key={part.id} className="grid gap-3 rounded-2xl border border-line bg-surface p-4">
@@ -122,10 +239,35 @@ export function OrderView({ initial, token }: { initial: OrderDetail; token?: st
           {part.pickupBy && (
             <Notice tone="info">{t('pickupBy', { time: time(part.pickupBy) })}</Notice>
           )}
-          {part.fulfillment === 'DELIVERY' && part.status === 'CONFIRMED' && (
-            <p className="text-[13px] text-muted">
-              {part.paymentStatus === 'PAID_TO_SELLER' ? t('paid') : t('unpaid')}
-            </p>
+          {part.paymentStatus === 'PAID_ONLINE' && (
+            <p className="text-[13px] text-muted">{t('paidOnline')}</p>
+          )}
+          {order.paymentMode === 'DIRECT' &&
+            part.fulfillment === 'DELIVERY' &&
+            part.status === 'CONFIRMED' && (
+              <p className="text-[13px] text-muted">
+                {part.paymentStatus === 'PAID_TO_SELLER' ? t('paid') : t('unpaid')}
+              </p>
+            )}
+          {part.deliveryPaymentDue && part.courierFee !== null && (
+            <div className="grid gap-2 rounded-xl bg-soft px-4 py-3">
+              <p className="text-[13.5px] font-semibold">{t('deliveryDueTitle')}</p>
+              <p className="text-[12.5px] text-muted">
+                {t('deliveryDueText', { price: formatPrice(part.courierFee) })}
+              </p>
+              <Button
+                size="sm"
+                className="justify-self-start"
+                disabled={pending !== null}
+                onClick={() =>
+                  void pay(`/orders/${order.number}/parts/${part.id}/pay-delivery`, part.id)
+                }
+              >
+                {pending === part.id
+                  ? t('paying')
+                  : t('payDelivery', { price: formatPrice(part.courierFee) })}
+              </Button>
+            </div>
           )}
           {part.courierTrackingUrl && (
             <a
@@ -217,6 +359,16 @@ export function OrderView({ initial, token }: { initial: OrderDetail; token?: st
                 </p>
               ))}
             </div>
+          )}
+          {part.refunds.length > 0 && (
+            <ul className="grid gap-1 text-[13px]">
+              {part.refunds.map((refund, index) => (
+                <li key={index} className="flex flex-wrap justify-between gap-2">
+                  <span>{t('refund', { price: formatPrice(refund.amount) })}</span>
+                  <span className="text-muted">{t(`refundStatus.${refund.status}`)}</span>
+                </li>
+              ))}
+            </ul>
           )}
 
           {part.canCancel && (
